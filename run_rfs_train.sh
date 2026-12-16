@@ -3,42 +3,42 @@
 here=$(pwd)
 
 configbase=${here}/config_base.yaml
-mcpdir=/home/julian.sitarek/prog/magic-cta-pipe
 
-#nsbnoises="0.5 1.0 1.5 2.0 2.5 3.0"
-#nsbnoises="0.5 1.0"
 nsbnoises="1.5 2.0 2.5 3.0"
 
-decs0="dec_2276"
+decs0="dec_2276"  ## change node_theta to node_corsika_theta in this line for protons!!
 #decs0="dec_3476 dec_4822 dec_6166 dec_6676 dec_931 dec_min_1802  dec_min_2924  dec_min_413"
-#decs0="dec_min_1802"
 #decs0="All"
 
+indir0="/storage/gpfs_data/ctalocal/LST1MAGIC/mc/tests/20260910_my_dec2276_ST0323B/DL1Stereo"
+outdir0="/storage/gpfs_data/ctalocal/LST1MAGIC/mc/tests/20260910_my_dec2276_ST0323B/models"
 
-indir0="/fefs/aswg/LST1MAGIC/mc/DL1Stereo"
-outdir0="/fefs/aswg/LST1MAGIC/mc/models"
+period="ST0323B"
+version="v0.6.0"
 
-period="ST0316A"
-version="v01.2"
-batchA=dpps
-#batchA=aswg
-joblogdir=${here}/models/joblog
+joblogdir=${outdir0}/models/joblog_${period}_${version}
 ssubdir0=${here}/models/ssub
 # -----------------------
 mkdir -p $outdir0 $joblogdir $ssubdir0
-script=$mcpdir/magicctapipe/scripts/lst1_magic/lst1_magic_train_rfs.py
+ln -s $joblogdir ${here}/models/
+
+script=lst1_magic_train_rfs
 
 indir0=$indir0/$period/
 
 
 nodeerrors=$joblogdir/node_errors.txt
-startlog=$joblogdir/start.log
-stoplog=$joblogdir/stop.log
-failedlog=$joblogdir/failed.log
-echo -n "" > $nodeerrors
-echo -n "" >$startlog
-echo -n "" >$stoplog
-echo -n "" >$failedlog
+startlog=$joblogdir/start_.log
+initlog=$joblogdir/init_.log # started running
+stoplog=$joblogdir/stop_.log
+failedlog=$joblogdir/failed_.log
+echo -n "" >>$nodeerrors
+echo -n "" >>$startlog
+echo -n "" >>$initlog
+echo -n "" >>$stoplog
+echo -n "" >>$failedlog
+
+configbase_bn=$(basename $configbase)
 
 
 for noisedim in $nsbnoises; do
@@ -68,6 +68,9 @@ for noisedim in $nsbnoises; do
  	ssub_gh=$ssubdir/ssub_${tag0}_gh.sh
  	ssub_en=$ssubdir/ssub_${tag0}_en.sh
  	ssub_dir=$ssubdir/ssub_${tag0}_dir.sh
+ 	htcsub_gh=$ssubdir/htc_${tag0}_gh.sub
+ 	htcsub_en=$ssubdir/htc_${tag0}_en.sub
+ 	htcsub_dir=$ssubdir/htc_${tag0}_dir.sub
 
 	for nodedirp in $(ls -d $indir1p/$dec/node*); do
 	    node=$(basename $nodedirp)
@@ -76,6 +79,7 @@ for noisedim in $nsbnoises; do
 	    nproton=$(ls $nodedirp/dl1_stereo*.h5 | wc -l)
 
 	    echo $node $ngamma $nproton
+	    # !! temporary commented out
 	    if [ $ngamma -eq 0 ] || [ $nproton -eq 0 ]; then 
 		echo "EMPTY/MISSING  NODE, skipping the other one"
 		echo $nodedirg $ngamma $nodedirp $nproton >> $nodeerrors		
@@ -90,24 +94,32 @@ for noisedim in $nsbnoises; do
 	echo $ssub_en >> $startlog
 	echo $ssub_dir >> $startlog
 
+cat<<EOF > $htcsub_gh
+executable = $ssub_gh
+output = RF_gh_${tag0}_\$(ClusterId).\$(ProcId)_out
+error = RF_gh_${tag0}_\$(ClusterId).\$(ProcId)_out
+log = RF_gh_${tag0}_\$(ClusterId).\$(ProcId)_log
+request_cpus = 8
+should_transfer_files = yes
+transfer_input_files = $HOME/.profile,${configbase}
+request_memory = 83G
+primary_unix_group = cta
++CTAJobType = prod
+
+queue
+EOF
+
 	cat<<EOF > $ssub_gh
 #!/bin/sh
-#SBATCH -p long
-#SBATCH -A $batchA
-#SBATCH -J RF_gh_${tag0}
-#SBATCH --mem=46g
-#SBATCH -n 1
-#SBATCH -c 5
- 
-ulimit -l unlimited
-ulimit -s unlimited
-ulimit -a
+source ./.profile
+conda activate mcp0.6.0
+echo $ssub_gh >> $initlog
 
-time python $script \
+time $script \
 --input-dir-gamma $traingdir \
 --input-dir-proton $trainpdir \
 --output-dir $outputdir \
---config-file  $configbase \
+--config-file  $configbase_bn \
 --train-classifier 
 
 rc=\$?
@@ -118,23 +130,30 @@ echo $ssub_gh \$rc >> $stoplog
 
 EOF
 
+cat<<EOF > $htcsub_en
+executable = $ssub_en
+output = RF_en_${tag0}_\$(ClusterId).\$(ProcId)_out
+error = RF_en_${tag0}_\$(ClusterId).\$(ProcId)_out
+log = RF_en_${tag0}_\$(ClusterId).\$(ProcId)_log
+request_cpus = 8
+should_transfer_files = yes
+transfer_input_files = $HOME/.profile,${configbase}
+request_memory = 63G
+primary_unix_group = cta
++CTAJobType = prod
+
+queue
+EOF
 	cat<<EOF > $ssub_en
 #!/bin/sh
-#SBATCH -p long
-#SBATCH -A $batchA
-#SBATCH -J RF_en_${tag0}
-#SBATCH --mem=46g
-#SBATCH -n 1
-#SBATCH -c 5
- 
-ulimit -l unlimited
-ulimit -s unlimited
-ulimit -a
+source ./.profile
+conda activate mcp0.6.0
+echo $ssub_en >> $initlog
 
-time python $script \
+time $script \
 --input-dir-gamma $traingdir \
 --output-dir $outputdir \
---config-file  $configbase \
+--config-file  $configbase_bn \
 --train-energy
 
 rc=\$?
@@ -145,23 +164,31 @@ echo $ssub_en \$rc >> $stoplog
 
 EOF
 
+cat<<EOF > $htcsub_dir
+executable = $ssub_dir
+output = RF_dir_${tag0}_\$(ClusterId).\$(ProcId)_out
+error = RF_dir_${tag0}_\$(ClusterId).\$(ProcId)_out
+log = RF_dir_${tag0}_\$(ClusterId).\$(ProcId)_log
+request_cpus = 8
+should_transfer_files = yes
+transfer_input_files = $HOME/.profile,${configbase}
+request_memory = 63G
+primary_unix_group = cta
++CTAJobType = prod
+
+queue
+EOF
 	cat<<EOF > $ssub_dir
 #!/bin/sh
-#SBATCH -p long
-#SBATCH -A $batchA
-#SBATCH -J RF_dir_${tag0}
-#SBATCH --mem=46g
-#SBATCH -n 1
-#SBATCH -c 5
- 
-ulimit -l unlimited
-ulimit -s unlimited
-ulimit -a
+source ./.profile
+conda activate mcp0.6.0
+echo $ssub_dir >> $initlog
 
-time python $script \
+
+time $script \
 --input-dir-gamma $traingdir \
 --output-dir $outputdir \
---config-file  $configbase \
+--config-file  $configbase_bn \
 --train-disp
 
 rc=\$?
@@ -174,9 +201,9 @@ EOF
 
         chmod +x $ssub_gh $ssub_en $ssub_dir
 	cd $logdir
-	sbatch $ssub_gh
-	sbatch $ssub_en
-	sbatch $ssub_dir
+	condor_submit -name  sn01-htc $htcsub_gh
+	condor_submit -name  sn01-htc $htcsub_en
+	condor_submit -name  sn01-htc $htcsub_dir
 	cd $here
     done
 done
