@@ -3,29 +3,29 @@
 here=$(pwd)
 
 configdir=${here}/irf_config
-mcpdir=/home/julian.sitarek/prog/magic-cta-pipe
 
-#nsbnoises="0.5 1.0 1.5 2.0 2.5 3.0"
-#nsbnoises="0.5 1.0"
 nsbnoises="1.5 2.0 2.5 3.0"
 
+decs0="dec_2276"
+#decs0="dec_3476  dec_4822  dec_6166  dec_6676  dec_931  dec_min_413"
+#decs0="All" # special keyword
 
-#decs0="dec_6166 dec_min_2924"
-decs0="All" # special keyword
-#decs0="dec_min_1802"
+indir0="/storage/gpfs_data/ctalocal/LST1MAGIC/mc/tests/20260910_my_dec2276_ST0323B/DL2"
+outdir0="/storage/gpfs_data/ctalocal/LST1MAGIC/mc/tests/20260910_my_dec2276_ST0323B/IRF"
 
-indir0="/fefs/aswg/LST1MAGIC/mc/DL2"
-outdir0="/fefs/aswg/LST1MAGIC/mc/IRF"
+#file with previous iteration of processing, to rerun only the jobs that failed or were not finished
+#previous_rcs=/home/CTA/sitarek/sitarek/lst/mcproc/20241103_ST0316test/irf/joblog_st0316/stop*log
 
-period="ST0316A"
-version="v01.2"
-batchA=dpps
-#batchA=aswg
-joblogdir=${here}/irf/joblog
+period="ST0323B"
+version="v0.6.0"
+
+joblogdir=${outdir0}/logs/joblog_${version}_${period}
 ssubdir0=${here}/irf/ssub
 # -----------------------
 mkdir -p $joblogdir $ssubdir0
-script=$mcpdir/magicctapipe/scripts/lst1_magic/lst1_magic_create_irf.py
+ln -s $joblogdir ${here}/irf/
+
+script=lst1_magic_create_irf
 
 
 indir0=$indir0/$period/
@@ -55,43 +55,67 @@ for noisedim in $nsbnoises; do
 	    tag0=NSB${noisedim}_${cuts}_${dec}
 	    
 	    startlog=$joblogdir/start_${tag0}.log
+	    initlog=$joblogdir/init_${tag0}.log # started running
 	    stoplog=$joblogdir/stop_${tag0}.log
 	    failedlog=$joblogdir/failed_${tag0}.log
 	    ssubdir=${ssubdir0}/${tag0}
 	    mkdir -p $ssubdir
 	    echo -n "" >$startlog
+	    echo -n "" >$initlog
 	    echo -n "" >$stoplog
 	    echo -n "" >$failedlog
 
+	    config_bn=$(basename $config)
 
 	    for nodefile in $(ls -d $indir1/$dec/dl2_*h5); do
 		node=$(basename $nodefile | sed -e 's/dl2_gamma_//' -e 's/_LST-1_MAGIC_run.*//')
 		echo "  processing "$node, $cuts
 		tag1=${tag0}_${node}
  		ssub=$ssubdir/ssub_${node}.sh
-		echo $ssub >> $startlog
+ 		htcsub=$ssubdir/htc_${node}_runs${runs}.sub
+		ssub_bn=$(basename $ssub)
+		if [[ ! -z $previous_rcs ]]; then
+		    old_rc=$(grep $ssub_bn $previous_rcs| awk '{print $2}' | tail -n 1)
+		    echo "$ssub_bn oldrc='"$old_rc"'"
+		fi
 
-#SBATCH --mem=3g
-		cat<<EOF > $ssub
+		if [ "$old_rc" = "0" ]; then
+		    echo "$ssub already processed skipping"
+		else
+		    echo $ssub >> $startlog
+
+		    cat<<EOF > $htcsub
+executable = $ssub
+output = irf_${tag1}_${runs}_\$(ClusterId).\$(ProcId)_out
+error = irf_${tag1}_${runs}_\$(ClusterId).\$(ProcId)_out
+log = irf_${tag1}_${runs}_\$(ClusterId).\$(ProcId)_log
+
+should_transfer_files = yes
+transfer_input_files = $HOME/.profile,$config
+request_memory = 4.5G
+primary_unix_group = cta
++CTAJobType = prod
+
+queue
+EOF
+
+cat<<EOF > $ssub
 #!/bin/sh
-#SBATCH -p short
-#SBATCH -A $batchA
-#SBATCH -J IRF_${tag1}
-#SBATCH --mem=4500m
-#SBATCH -n 1
- 
-ulimit -l unlimited
-ulimit -s unlimited
-ulimit -a
 
+ls -la
+source ./.profile
 
-time python $script \\
+conda activate mcp0.6.0
+
+echo $ssub >> $initlog
+
+time $script \\
 --input-file-gamma $nodefile \\
 --output-dir $outputdir \\
---config-file $config
+--config-file $config_bn
 
 rc=\$?
-if [ "\$rc" -ne "0" ]; then
+if [ "\$rc" -e "0" ]; then
   echo $ssub \$rc >> $failedlog
 fi
 echo $ssub \$rc >> $stoplog
@@ -100,8 +124,9 @@ EOF
 
 		chmod +x $ssub
 		cd $logdir
-		sbatch $ssub
+		condor_submit -name  sn01-htc $htcsub
 		cd $here
+		fi
 	    done
 	done
     done
